@@ -1,0 +1,10 @@
+{
+  "name": "MO Scanner & Productivity Tracking System",
+  "description": "Automated Maintenance Order paper document scanning, Gemini Vision AI text and handwritten extraction, duration calculations, Excel reporting, and productivity analytics.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
