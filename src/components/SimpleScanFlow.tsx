@@ -27,6 +27,7 @@ import { calculateDurationHours } from '../utils/duration';
 import { downloadExcelReport } from '../utils/excelGenerator';
 import { processDocumentImage, DEFAULT_ENHANCE_SETTINGS } from '../utils/imageProcessor';
 import { SAMPLE_PRESETS, generateSampleDocumentImage } from '../utils/sampleDocuments';
+import { runClientTesseractOCR } from '../utils/clientOcrFallback';
 import confetti from 'canvas-confetti';
 
 interface SimpleScanFlowProps {
@@ -255,51 +256,72 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
       const mimeMatch = payloadImage.match(/^data:([^;]+);base64,/);
       const detectedMime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
 
-      const res = await fetch('/api/scan-mo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: payloadImage,
-          mimeType: detectedMime,
-        }),
-      });
+      let extracted: any = null;
+      let usedFallbackOcr = false;
 
-      const rawText = await res.text();
-      let json: any = null;
       try {
-        json = rawText ? JSON.parse(rawText) : null;
-      } catch {
-        if (res.status === 404) {
-          throw new Error(
-            'Server API (/api/scan-mo) belum aktif di URL ini (HTTP 404). Jika menggunakan Shared App, silakan tekan Share / Deploy ulang di AI Studio terlebih dahulu.'
-          );
+        const res = await fetch('/api/scan-mo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: payloadImage,
+            mimeType: detectedMime,
+          }),
+        });
+
+        const rawText = await res.text();
+        let json: any = null;
+        try {
+          json = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          if (res.status === 404) {
+            usedFallbackOcr = true;
+          } else {
+            throw new Error(
+              res.status === 413
+                ? 'Ukuran foto terlalu besar. Coba gunakan foto dengan resolusi lebih kecil.'
+                : `Respons server tidak valid (HTTP ${res.status}). Silakan coba lagi.`
+            );
+          }
         }
-        throw new Error(
-          res.status === 413
-            ? 'Ukuran foto terlalu besar. Coba gunakan foto dengan resolusi lebih kecil.'
-            : `Respons server tidak valid (HTTP ${res.status}). Silakan coba lagi.`
-        );
+
+        if (!usedFallbackOcr) {
+          if (res.status === 404) {
+            usedFallbackOcr = true;
+          } else if (!res.ok || !json?.data) {
+            throw new Error(json?.error || `Proses OCR gagal (HTTP ${res.status}).`);
+          } else {
+            extracted = json.data;
+          }
+        }
+      } catch (networkErr: any) {
+        if (networkErr instanceof TypeError || /404/.test(String(networkErr?.message || ''))) {
+          usedFallbackOcr = true;
+        } else {
+          throw networkErr;
+        }
       }
 
-      if (!res.ok || !json?.data) {
-        throw new Error(json?.error || `Proses OCR gagal (HTTP ${res.status}).`);
+      if (usedFallbackOcr || !extracted) {
+        extracted = await runClientTesseractOCR(payloadImage);
       }
 
       const enhanced = payloadImage;
-      const extracted = json.data;
 
       const newOrder: MaintenanceOrder = {
         id: `MO-${Date.now()}`,
-        moNumber: extracted.moNumber || '112313434',
+        moNumber: extracted.moNumber || '',
         equipmentDescription: extracted.equipmentDescription || 'Equipment Inspection',
         taskListName: extracted.taskListName || 'Standard Task List',
         workCenter: extracted.workCenter || 'MECH-01',
         completedByName: extracted.completedByName || 'Technician',
-        completedById: extracted.completedById || 'EMP-8842',
+        completedById: extracted.completedById || '',
         scannedAt: new Date().toISOString(),
         documentImageUrl: imgSrc,
         enhancedImageUrl: enhanced,
-        documentQualityNotes: 'Processed successfully.',
+        documentQualityNotes: usedFallbackOcr
+          ? 'Diproses via OCR lokal (browser).'
+          : 'Processed successfully.',
         operations: (extracted.operations || []).map((op: any, i: number) => {
           const sDate = op.startDate || '29/11/2026';
           const sTime = op.startTime || '08:00';
@@ -318,7 +340,7 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
             finishDate: fDate,
             finishTime: fTime,
             totalHours: Number(calcHours.toFixed(2)),
-            id1: op.id1 || extracted.completedById || 'EMP-8842',
+            id1: op.id1 || extracted.completedById || '',
             id2: op.id2 || extracted.secondaryId || '',
             id3: op.id3 || '',
           };

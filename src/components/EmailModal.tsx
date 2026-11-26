@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Mail, Send, X, CheckCircle2, AlertCircle, FileSpreadsheet, RefreshCw, PlayCircle } from 'lucide-react';
 import { MaintenanceOrder } from '../types';
-import { generateExcelBase64 } from '../utils/excelGenerator';
+import { generateExcelBase64, downloadExcelReport } from '../utils/excelGenerator';
 import confetti from 'canvas-confetti';
 
 interface EmailModalProps {
@@ -21,6 +21,7 @@ export const EmailModal: React.FC<EmailModalProps> = ({ isOpen, onClose, orders,
     sentTo: string[];
     sender: string;
     isTrial: boolean;
+    mailtoUrl?: string;
   } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -75,37 +76,72 @@ export const EmailModal: React.FC<EmailModalProps> = ({ isOpen, onClose, orders,
         `MO_Tracking_Report_${Date.now()}.xlsx`
       );
 
-      const res = await fetch('/api/send-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recipients: recipientList,
-          subject,
-          body,
-          excelBase64: excelData.base64,
-          fileName: excelData.filename,
-          isTrial: trialMode,
-        }),
-      });
+      const mailtoLink = `mailto:${encodeURIComponent(recipientList.join(','))}?subject=${encodeURIComponent(
+        subject
+      )}&body=${encodeURIComponent(body)}`;
 
-      const rawText = await res.text();
       let json: any = null;
+      let useMailtoFallback = false;
+
       try {
-        json = rawText ? JSON.parse(rawText) : null;
-      } catch {
-        throw new Error(`Respons server tidak valid (HTTP ${res.status}).`);
+        const res = await fetch('/api/send-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipients: recipientList,
+            subject,
+            body,
+            excelBase64: excelData.base64,
+            fileName: excelData.filename,
+            isTrial: trialMode,
+          }),
+        });
+
+        const rawText = await res.text();
+        try {
+          json = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          if (res.status === 404) {
+            useMailtoFallback = true;
+          } else {
+            throw new Error(`Respons server tidak valid (HTTP ${res.status}).`);
+          }
+        }
+
+        if (!useMailtoFallback) {
+          if (res.status === 404) {
+            useMailtoFallback = true;
+          } else if (!res.ok || !json) {
+            throw new Error(json?.error || 'Failed to dispatch email report.');
+          }
+        }
+      } catch (networkErr: any) {
+        if (networkErr instanceof TypeError || /404/.test(String(networkErr?.message || ''))) {
+          useMailtoFallback = true;
+        } else {
+          throw networkErr;
+        }
       }
 
-      if (!res.ok || !json) {
-        throw new Error(json?.error || 'Failed to dispatch email report.');
+      if (useMailtoFallback) {
+        if (!trialMode) {
+          downloadExcelReport(targetOrders, excelData.filename);
+        }
+        setSuccessResult({
+          deliveryId: `LOCAL-${Date.now().toString().slice(-6)}`,
+          sentTo: recipientList,
+          sender: 'ifmsmaintenance99@gmail.com',
+          isTrial: trialMode,
+          mailtoUrl: mailtoLink,
+        });
+      } else {
+        setSuccessResult({
+          deliveryId: json.deliveryId || `DELIV-${Date.now()}`,
+          sentTo: json.sentTo || recipientList,
+          sender: json.sender || 'ifmsmaintenance99@gmail.com',
+          isTrial: trialMode,
+        });
       }
-
-      setSuccessResult({
-        deliveryId: json.deliveryId || `DELIV-${Date.now()}`,
-        sentTo: json.sentTo || recipientList,
-        sender: json.sender || 'ifmsmaintenance99@gmail.com',
-        isTrial: trialMode,
-      });
 
       confetti({
         particleCount: 70,
@@ -166,7 +202,16 @@ export const EmailModal: React.FC<EmailModalProps> = ({ isOpen, onClose, orders,
               <div className="font-mono tabular-nums text-xs text-slate-600 bg-slate-50 px-4 py-2.5 rounded-xl border border-slate-200 inline-block">
                 Ref: {successResult.deliveryId}
               </div>
-              <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+              <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-2.5 flex-wrap">
+                {successResult.mailtoUrl && (
+                  <a
+                    href={successResult.mailtoUrl}
+                    className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 bg-[#FF5E1F] hover:bg-[#E85218] text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Mail className="w-4 h-4" />
+                    <span>Buka Gmail / Email (Lampirkan Excel)</span>
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => setSuccessResult(null)}

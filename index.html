@@ -33,8 +33,19 @@
       });
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', function () {
+          var hadController = Boolean(navigator.serviceWorker.controller);
+          var refreshing = false;
+          navigator.serviceWorker.addEventListener('controllerchange', function () {
+            if (hadController && !refreshing) {
+              refreshing = true;
+              window.location.reload();
+            }
+          });
           navigator.serviceWorker
-            .register('/service-worker.js', { scope: '/' })
+            .register('/service-worker.js', { scope: '/', updateViaCache: 'none' })
+            .then(function (reg) {
+              reg.update().catch(function () {});
+            })
             .catch(function (err) {
               console.warn('Service worker registration failed:', err);
             });
